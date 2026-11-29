@@ -18,8 +18,15 @@ const getReport = asyncHandler(async (req, res) => {
     }
     if (from && to && from > to) return res.status(400).json({ message: "Start date must not be after end date" });
 
-    const conditions = [];
-    const values = [];
+    const conditions = ["d.hospital_id = ?"];
+    const values = [req.user.hospitalId];
+    if (type === "doctor-wise") {
+        conditions.push("(a.appointment_id IS NULL OR a.patient_id IN (SELECT patient_id FROM patients WHERE hospital_id = ?))");
+        values.push(req.user.hospitalId);
+    } else {
+        conditions.push("p.hospital_id = ?");
+        values.push(req.user.hospitalId);
+    }
     if (from) {
         conditions.push("a.appointment_date >= ?");
         values.push(from);

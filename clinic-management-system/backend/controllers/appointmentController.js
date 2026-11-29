@@ -2,7 +2,8 @@ const db = require("../config/db");
 const asyncHandler = require("../middleware/asyncHandler");
 const paymentMethods = require("../constants/paymentMethods");
 
-const allowedStatuses = ["Scheduled", "Completed", "Cancelled"];
+const allowedStatuses = ["Pending Approval", "Awaiting Payment", "Scheduled", "Completed", "Cancelled", "Rejected"];
+const editableStatuses = ["Scheduled", "Completed", "Cancelled"];
 const validDate = (value) => (
     typeof value === "string" &&
     /^\d{4}-\d{2}-\d{2}$/.test(value) &&
@@ -51,7 +52,11 @@ const getAppointments = asyncHandler(async (req, res) => {
         values.push(`%${search.trim()}%`, `%${search.trim()}%`, search.trim());
     }
 
-    const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+    conditions.unshift("d.hospital_id = ?");
+    values.unshift(req.user.hospitalId);
+    conditions.unshift("a.patient_id IN (SELECT patient_id FROM patients WHERE hospital_id = ?)");
+    values.unshift(req.user.hospitalId);
+    const tenantWhere = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
     const [appointments] = await db.query(`
         SELECT a.*, p.name AS patient_name, p.contact AS patient_contact,
                p.email AS patient_email, d.name AS doctor_name,
@@ -60,7 +65,7 @@ const getAppointments = asyncHandler(async (req, res) => {
         JOIN patients p ON a.patient_id = p.patient_id
         JOIN doctors d ON a.doctor_id = d.doctor_id
         LEFT JOIN invoices i ON i.appointment_id = a.appointment_id
-        ${where}
+        ${tenantWhere}
         ORDER BY a.appointment_id DESC
     `, values);
 
@@ -72,6 +77,11 @@ const getAppointmentAvailability = asyncHandler(async (req, res) => {
     if (!doctorId || !validDate(date)) {
         return res.status(400).json({ message: "Doctor and a valid date are required" });
     }
+    const [doctors] = await db.query(
+        "SELECT doctor_id FROM doctors WHERE doctor_id = ? AND hospital_id = ? AND is_active = TRUE",
+        [doctorId, req.user.hospitalId]
+    );
+    if (!doctors.length) return res.status(404).json({ message: "Doctor not found or inactive" });
 
     const [schedules] = await db.query(
         `SELECT start_time, end_time, slot_minutes
@@ -83,9 +93,15 @@ const getAppointmentAvailability = asyncHandler(async (req, res) => {
     const [booked] = await db.query(
         `SELECT appointment_time
          FROM appointments
-         WHERE doctor_id = ? AND appointment_date = ? AND status <> 'Cancelled'
+        WHERE doctor_id = ? AND appointment_date = ?
+           AND status IN ('Awaiting Payment', 'Scheduled')
            AND appointment_id <> ?`,
         [doctorId, date, appointmentId || 0]
+    );
+    const [blocked] = await db.query(
+        `SELECT start_time, end_time FROM doctor_blocked_slots
+         WHERE doctor_id = ? AND blocked_date = ?`,
+        [doctorId, date]
     );
     const occupied = new Set(booked.map((item) => String(item.appointment_time).slice(0, 5)));
     const times = [];
@@ -98,7 +114,15 @@ const getAppointmentAvailability = asyncHandler(async (req, res) => {
         const duration = Number(schedule.slot_minutes);
         for (let minute = start; minute + duration <= end; minute += duration) {
             const time = `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
-            if (!occupied.has(time)) times.push(time);
+            const slotEnd = minute + duration;
+            const overlapsBlock = blocked.some((item) => {
+                const [blockStartHour, blockStartMinute] = String(item.start_time).slice(0, 5).split(":").map(Number);
+                const [blockEndHour, blockEndMinute] = String(item.end_time).slice(0, 5).split(":").map(Number);
+                const blockStart = blockStartHour * 60 + blockStartMinute;
+                const blockEnd = blockEndHour * 60 + blockEndMinute;
+                return minute < blockEnd && slotEnd > blockStart;
+            });
+            if (!occupied.has(time) && !overlapsBlock) times.push(time);
         }
     }
 
@@ -107,7 +131,7 @@ const getAppointmentAvailability = asyncHandler(async (req, res) => {
 
 const assertBookable = async (connection, { doctorId, date, time, appointmentId }) => {
     const [schedules] = await connection.query(
-        `SELECT availability_id
+        `SELECT availability_id, slot_minutes
          FROM doctor_availability
          WHERE doctor_id = ? AND day_of_week = DAYOFWEEK(?) - 1
            AND is_available = TRUE
@@ -123,11 +147,24 @@ const assertBookable = async (connection, { doctorId, date, time, appointmentId 
         throw error;
     }
 
+    const [blocked] = await connection.query(
+        `SELECT block_id FROM doctor_blocked_slots
+         WHERE doctor_id = ? AND blocked_date = ?
+           AND start_time < ADDTIME(?, SEC_TO_TIME(? * 60)) AND end_time > ?
+         LIMIT 1`,
+        [doctorId, date, `${time}:00`, schedules[0].slot_minutes, `${time}:00`]
+    );
+    if (blocked.length) {
+        const error = new Error("The selected time is blocked for this doctor");
+        error.statusCode = 409;
+        throw error;
+    }
+
     const [conflicts] = await connection.query(
         `SELECT appointment_id
          FROM appointments
          WHERE doctor_id = ? AND appointment_date = ? AND appointment_time = ?
-           AND status <> 'Cancelled' AND appointment_id <> ?
+           AND status IN ('Awaiting Payment', 'Scheduled') AND appointment_id <> ?
          LIMIT 1
          FOR UPDATE`,
         [doctorId, date, `${time}:00`, appointmentId || 0]
@@ -139,10 +176,10 @@ const assertBookable = async (connection, { doctorId, date, time, appointmentId 
     }
 };
 
-const lockDoctor = async (connection, doctorId) => {
+const lockDoctor = async (connection, doctorId, hospitalId) => {
     const [doctors] = await connection.query(
-        "SELECT doctor_id, consultation_fee FROM doctors WHERE doctor_id = ? AND is_active = TRUE FOR UPDATE",
-        [doctorId]
+        "SELECT doctor_id, consultation_fee FROM doctors WHERE doctor_id = ? AND hospital_id = ? AND is_active = TRUE FOR UPDATE",
+        [doctorId, hospitalId]
     );
     if (!doctors.length) {
         const error = new Error("Doctor not found or inactive");
@@ -157,7 +194,7 @@ const validateAppointment = (body) => (
     body.doctor_id &&
     validDate(body.appointment_date) &&
     validTime(body.appointment_time) &&
-    (!body.status || allowedStatuses.includes(body.status))
+    (!body.status || editableStatuses.includes(body.status))
 );
 
 const createAppointment = asyncHandler(async (req, res) => {
@@ -169,7 +206,15 @@ const createAppointment = asyncHandler(async (req, res) => {
     const connection = await db.getConnection();
     try {
         await connection.beginTransaction();
-        const doctor = await lockDoctor(connection, req.body.doctor_id);
+        const [patients] = await connection.query(
+            "SELECT patient_id FROM patients WHERE patient_id = ? AND hospital_id = ? FOR UPDATE",
+            [req.body.patient_id, req.user.hospitalId]
+        );
+        if (!patients.length) {
+            await connection.rollback();
+            return res.status(404).json({ message: "Patient not found in this hospital" });
+        }
+        const doctor = await lockDoctor(connection, req.body.doctor_id, req.user.hospitalId);
         if (Number(doctor.consultation_fee) > 0 && !paymentMethods.includes(req.body.payment_method)) {
             await connection.rollback();
             return res.status(400).json({ message: "Select a valid payment method" });
@@ -228,8 +273,8 @@ const getAppointmentById = asyncHandler(async (req, res) => {
          FROM appointments a
          JOIN patients p ON a.patient_id = p.patient_id
          JOIN doctors d ON a.doctor_id = d.doctor_id
-         WHERE a.appointment_id = ?`,
-        [req.params.id]
+         WHERE a.appointment_id = ? AND p.hospital_id = ? AND d.hospital_id = ?`,
+        [req.params.id, req.user.hospitalId, req.user.hospitalId]
     );
     if (!appointments.length) return res.status(404).json({ message: "Appointment not found" });
     res.json({ success: true, data: appointments[0] });
@@ -246,9 +291,13 @@ const updateAppointment = asyncHandler(async (req, res) => {
     try {
         await connection.beginTransaction();
         const [existingRows] = await connection.query(
-            `SELECT appointment_id, doctor_id, appointment_date, appointment_time, status
-             FROM appointments WHERE appointment_id = ? FOR UPDATE`,
-            [req.params.id]
+            `SELECT a.appointment_id, a.doctor_id, a.appointment_date, a.appointment_time, a.status
+             FROM appointments a
+             JOIN patients p ON p.patient_id = a.patient_id
+             JOIN doctors d ON d.doctor_id = a.doctor_id
+             WHERE a.appointment_id = ? AND p.hospital_id = ? AND d.hospital_id = ?
+             FOR UPDATE`,
+            [req.params.id, req.user.hospitalId, req.user.hospitalId]
         );
         if (!existingRows.length) {
             await connection.rollback();
@@ -256,7 +305,15 @@ const updateAppointment = asyncHandler(async (req, res) => {
         }
         const existing = existingRows[0];
         const status = req.body.status || "Scheduled";
-        await lockDoctor(connection, req.body.doctor_id);
+        const [patients] = await connection.query(
+            "SELECT patient_id FROM patients WHERE patient_id = ? AND hospital_id = ? FOR UPDATE",
+            [req.body.patient_id, req.user.hospitalId]
+        );
+        if (!patients.length) {
+            await connection.rollback();
+            return res.status(404).json({ message: "Patient not found in this hospital" });
+        }
+        await lockDoctor(connection, req.body.doctor_id, req.user.hospitalId);
         const changedSlot =
             Number(existing.doctor_id) !== Number(req.body.doctor_id) ||
             String(existing.appointment_date).slice(0, 10) !== req.body.appointment_date ||
@@ -295,8 +352,10 @@ const updateAppointment = asyncHandler(async (req, res) => {
 
 const deleteAppointment = asyncHandler(async (req, res) => {
     const [result] = await db.query(
-        "DELETE FROM appointments WHERE appointment_id = ?",
-        [req.params.id]
+        `DELETE a FROM appointments a
+         JOIN patients p ON p.patient_id = a.patient_id
+         WHERE a.appointment_id = ? AND p.hospital_id = ?`,
+        [req.params.id, req.user.hospitalId]
     );
     if (!result.affectedRows) return res.status(404).json({ message: "Appointment not found" });
     res.json({ success: true, message: "Appointment deleted successfully" });

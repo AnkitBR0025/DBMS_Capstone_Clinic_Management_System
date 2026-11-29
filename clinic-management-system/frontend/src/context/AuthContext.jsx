@@ -6,6 +6,10 @@ const AuthContext = createContext(null);
 export function AuthProvider({ children }) {
     const [user, setUser] = useState(null);
     const [loading, setLoading] = useState(true);
+    const [, setProfileImageVersion] = useState(0);
+    const profileImage = user?.id
+        ? localStorage.getItem(`healthdesk_profile_image_${user.id}`)
+        : null;
 
     useEffect(() => {
         let active = true;
@@ -38,6 +42,14 @@ export function AuthProvider({ children }) {
     const value = useMemo(() => ({
         user,
         loading,
+        profileImage,
+        updateProfileImage: (image) => {
+            if (!user?.id) return;
+            const key = `healthdesk_profile_image_${user.id}`;
+            if (image) localStorage.setItem(key, image);
+            else localStorage.removeItem(key);
+            setProfileImageVersion((version) => version + 1);
+        },
         login: async (email, password) => {
             const response = await api.post("/auth/login", { email, password });
             localStorage.setItem("healthdesk_token", response.data.data.token);
@@ -48,7 +60,7 @@ export function AuthProvider({ children }) {
             localStorage.removeItem("healthdesk_token");
             setUser(null);
         }
-    }), [user, loading]);
+    }), [user, loading, profileImage]);
 
     return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

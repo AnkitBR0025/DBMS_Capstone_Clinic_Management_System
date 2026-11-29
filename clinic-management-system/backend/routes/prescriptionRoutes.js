@@ -1,4 +1,5 @@
 const express = require("express");
+const { authenticate, authorizeRoles } = require("../middleware/authMiddleware");
 const {
     listPrescriptions,
     getTreatmentPrescription,
@@ -9,6 +10,6 @@ const router = express.Router();
 
 router.get("/", listPrescriptions);
 router.get("/treatment/:treatmentId", getTreatmentPrescription);
-router.post("/", createPrescription);
+router.post("/", authenticate, authorizeRoles("Doctor"), createPrescription);
 
 module.exports = router;

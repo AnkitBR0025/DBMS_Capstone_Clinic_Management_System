@@ -1,5 +1,6 @@
 const db = require("../config/db");
 const asyncHandler = require("../middleware/asyncHandler");
+const paymentMethods = require("../constants/paymentMethods");
 
 const validDate = (value) => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
 const validTime = (value) => typeof value === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
@@ -14,9 +15,12 @@ const getDoctorDashboard = asyncHandler(async (req, res) => {
         db.query("SELECT COUNT(*) AS total FROM appointments WHERE doctor_id = ? AND status = 'Completed'", [doctorId]),
         db.query("SELECT COUNT(*) AS total FROM appointments WHERE doctor_id = ? AND status = 'Cancelled'", [doctorId]),
         db.query(`SELECT a.appointment_id, a.appointment_date, a.appointment_time, a.status,
-                         p.patient_id, p.name AS patient_name, p.contact AS patient_contact, p.age
+                         p.patient_id, p.name AS patient_name, p.contact AS patient_contact, p.age,
+                         t.diagnosis, t.treatment_details, t.doctor_notes, t.follow_up_date
                   FROM appointments a JOIN patients p ON p.patient_id = a.patient_id
-                  WHERE a.doctor_id = ? ORDER BY a.appointment_date DESC, a.appointment_time DESC LIMIT 20`,
+                  LEFT JOIN treatments t ON t.appointment_id = a.appointment_id
+                  WHERE a.doctor_id = ?
+                  ORDER BY a.appointment_date DESC, a.appointment_time DESC LIMIT 20`,
             [doctorId])
     ]);
     res.json({
@@ -37,9 +41,13 @@ const getDoctorAppointments = asyncHandler(async (req, res) => {
     const [appointments] = await db.query(
         `SELECT a.appointment_id, a.patient_id, a.appointment_date, a.appointment_time, a.status,
                 a.reason_for_visit, p.name AS patient_name, p.age, p.gender,
-                p.contact AS patient_contact, p.address, p.email AS patient_email
-         FROM appointments a JOIN patients p ON p.patient_id = a.patient_id
-         WHERE a.doctor_id = ? ORDER BY a.appointment_date DESC, a.appointment_time DESC`,
+                p.contact AS patient_contact, p.address, p.email AS patient_email,
+                d.name AS doctor_name
+         FROM appointments a
+         JOIN patients p ON p.patient_id = a.patient_id
+         JOIN doctors d ON d.doctor_id = a.doctor_id
+         WHERE a.doctor_id = ?
+         ORDER BY a.appointment_date DESC, a.appointment_time DESC`,
         [req.user.doctorId]
     );
     res.json({ success: true, data: appointments });
@@ -182,8 +190,9 @@ const getPatientDashboard = asyncHandler(async (req, res) => {
 const getPatientAppointments = asyncHandler(async (req, res) => {
     const [appointments] = await db.query(
         `SELECT a.*, d.name AS doctor_name, d.specialization, d.contact AS doctor_contact,
-                d.consultation_fee
+                d.consultation_fee, i.invoice_id, i.total_amount, i.amount_paid, i.payment_status
          FROM appointments a JOIN doctors d ON d.doctor_id = a.doctor_id
+         LEFT JOIN invoices i ON i.appointment_id = a.appointment_id
          WHERE a.patient_id = ? ORDER BY a.appointment_date DESC, a.appointment_time DESC`,
         [req.user.patientId]
     );
@@ -193,9 +202,10 @@ const getPatientAppointments = asyncHandler(async (req, res) => {
 const getAvailableSlots = asyncHandler(async (req, res) => {
     const { doctorId, date } = req.query;
     if (!doctorId || !validDate(date)) return res.status(400).json({ message: "Doctor and date are required" });
+    if (!req.user.hospitalId) return res.status(403).json({ message: "Patient account is not assigned to a hospital" });
     const [doctorRows] = await db.query(
-        "SELECT doctor_id FROM doctors WHERE doctor_id = ? AND is_active = TRUE LIMIT 1",
-        [doctorId]
+        "SELECT doctor_id FROM doctors WHERE doctor_id = ? AND hospital_id = ? AND is_active = TRUE LIMIT 1",
+        [doctorId, req.user.hospitalId]
     );
     if (!doctorRows.length) return res.status(404).json({ message: "Doctor not found or inactive" });
     const [schedules] = await db.query(
@@ -210,7 +220,7 @@ const getAvailableSlots = asyncHandler(async (req, res) => {
     );
     const [booked] = await db.query(
         `SELECT appointment_time FROM appointments
-         WHERE doctor_id = ? AND appointment_date = ? AND status <> 'Cancelled'`,
+         WHERE doctor_id = ? AND appointment_date = ? AND status IN ('Awaiting Payment', 'Scheduled')`,
         [doctorId, date]
     );
     const bookedTimes = new Set(booked.map((row) => String(row.appointment_time).slice(0, 5)));
@@ -222,9 +232,17 @@ const getAvailableSlots = asyncHandler(async (req, res) => {
         const [eh, em] = end.split(":").map(Number);
         for (let minute = sh * 60 + sm; minute + Number(schedule.slot_minutes) <= eh * 60 + em; minute += Number(schedule.slot_minutes)) {
             const time = `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
+            const blockStartMinute = (row) => {
+                const [hour, minute] = String(row.start_time).slice(0, 5).split(":").map(Number);
+                return hour * 60 + minute;
+            };
+            const blockEndMinute = (row) => {
+                const [hour, minute] = String(row.end_time).slice(0, 5).split(":").map(Number);
+                return hour * 60 + minute;
+            };
             const overlapsBlock = blocked.some((row) =>
-                time >= String(row.start_time).slice(0, 5) &&
-                time < String(row.end_time).slice(0, 5)
+                minute < blockEndMinute(row) &&
+                minute + Number(schedule.slot_minutes) > blockStartMinute(row)
             );
             if (!bookedTimes.has(time) && !overlapsBlock) slots.push(time);
         }
@@ -237,19 +255,30 @@ const bookPatientAppointment = asyncHandler(async (req, res) => {
     if (!doctor_id || !validDate(appointment_date) || !validTime(appointment_time)) {
         return res.status(400).json({ message: "Doctor, valid date and time are required" });
     }
+    if (!req.user.hospitalId || !req.user.patientId) {
+        return res.status(403).json({ message: "Patient account is not linked to a hospital profile" });
+    }
     const connection = await db.getConnection();
     try {
         await connection.beginTransaction();
         const [doctors] = await connection.query(
-            "SELECT doctor_id, consultation_fee FROM doctors WHERE doctor_id = ? AND is_active = TRUE FOR UPDATE",
-            [doctor_id]
+            "SELECT doctor_id, consultation_fee FROM doctors WHERE doctor_id = ? AND hospital_id = ? AND is_active = TRUE FOR UPDATE",
+            [doctor_id, req.user.hospitalId]
         );
         if (!doctors.length) {
             await connection.rollback();
             return res.status(404).json({ message: "Doctor not found or inactive" });
         }
+        const [patients] = await connection.query(
+            "SELECT patient_id FROM patients WHERE patient_id = ? AND user_id = ? AND hospital_id = ? FOR UPDATE",
+            [req.user.patientId, req.user.id, req.user.hospitalId]
+        );
+        if (!patients.length) {
+            await connection.rollback();
+            return res.status(404).json({ message: "Patient profile is not linked to this hospital" });
+        }
         const [schedule] = await connection.query(
-            `SELECT availability_id FROM doctor_availability
+            `SELECT availability_id, slot_minutes FROM doctor_availability
              WHERE doctor_id = ? AND day_of_week = DAYOFWEEK(?) - 1 AND is_available = TRUE
                AND start_time <= ? AND ADDTIME(?, SEC_TO_TIME(slot_minutes * 60)) <= end_time
                AND MOD(TIME_TO_SEC(TIMEDIFF(?, start_time)), slot_minutes * 60) = 0 LIMIT 1`,
@@ -261,8 +290,16 @@ const bookPatientAppointment = asyncHandler(async (req, res) => {
         }
         const [blocked] = await connection.query(
             `SELECT block_id FROM doctor_blocked_slots
-             WHERE doctor_id = ? AND blocked_date = ? AND start_time <= ? AND end_time > ? LIMIT 1`,
-            [doctor_id, appointment_date, `${appointment_time}:00`, `${appointment_time}:00`]
+             WHERE doctor_id = ? AND blocked_date = ?
+               AND start_time < ADDTIME(?, SEC_TO_TIME(? * 60)) AND end_time > ?
+             LIMIT 1`,
+            [
+                doctor_id,
+                appointment_date,
+                `${appointment_time}:00`,
+                schedule[0].slot_minutes,
+                `${appointment_time}:00`
+            ]
         );
         if (blocked.length) {
             await connection.rollback();
@@ -270,7 +307,8 @@ const bookPatientAppointment = asyncHandler(async (req, res) => {
         }
         const [conflicts] = await connection.query(
             `SELECT appointment_id FROM appointments
-             WHERE doctor_id = ? AND appointment_date = ? AND appointment_time = ? AND status <> 'Cancelled'
+             WHERE doctor_id = ? AND appointment_date = ? AND appointment_time = ?
+               AND status IN ('Awaiting Payment', 'Scheduled')
              LIMIT 1 FOR UPDATE`,
             [doctor_id, appointment_date, `${appointment_time}:00`]
         );
@@ -280,7 +318,8 @@ const bookPatientAppointment = asyncHandler(async (req, res) => {
         }
         const [patientConflicts] = await connection.query(
             `SELECT appointment_id FROM appointments
-             WHERE patient_id = ? AND appointment_date = ? AND appointment_time = ? AND status <> 'Cancelled'
+             WHERE patient_id = ? AND appointment_date = ? AND appointment_time = ?
+               AND status IN ('Pending Approval', 'Awaiting Payment', 'Scheduled')
              LIMIT 1 FOR UPDATE`,
             [req.user.patientId, appointment_date, `${appointment_time}:00`]
         );
@@ -291,7 +330,7 @@ const bookPatientAppointment = asyncHandler(async (req, res) => {
         const [appointment] = await connection.query(
             `INSERT INTO appointments
              (patient_id, doctor_id, appointment_date, appointment_time, status, reason_for_visit)
-             VALUES (?, ?, ?, ?, 'Scheduled', ?)`,
+             VALUES (?, ?, ?, ?, 'Pending Approval', ?)`,
             [req.user.patientId, doctor_id, appointment_date, `${appointment_time}:00`, reason_for_visit || null]
         );
         await connection.query(
@@ -306,7 +345,11 @@ const bookPatientAppointment = asyncHandler(async (req, res) => {
             ]
         );
         await connection.commit();
-        res.status(201).json({ success: true, message: "Appointment booked successfully", appointmentId: appointment.insertId });
+        res.status(201).json({
+            success: true,
+            message: "Appointment request sent to the clinic for approval",
+            appointmentId: appointment.insertId
+        });
     } catch (error) {
         await connection.rollback();
         throw error;
@@ -316,12 +359,267 @@ const bookPatientAppointment = asyncHandler(async (req, res) => {
 });
 
 const cancelPatientAppointment = asyncHandler(async (req, res) => {
-    const [result] = await db.query(
-        "UPDATE appointments SET status = 'Cancelled' WHERE appointment_id = ? AND patient_id = ?",
-        [req.params.id, req.user.patientId]
-    );
-    if (!result.affectedRows) return res.status(404).json({ message: "Appointment not found" });
-    res.json({ success: true, message: "Appointment cancelled" });
+    const connection = await db.getConnection();
+    try {
+        await connection.beginTransaction();
+        const [appointments] = await connection.query(
+            "SELECT appointment_id FROM appointments WHERE appointment_id = ? AND patient_id = ? FOR UPDATE",
+            [req.params.id, req.user.patientId]
+        );
+        if (!appointments.length) {
+            await connection.rollback();
+            return res.status(404).json({ message: "Appointment not found" });
+        }
+        await connection.query(
+            "UPDATE appointments SET status = 'Cancelled' WHERE appointment_id = ?",
+            [req.params.id]
+        );
+        await connection.query(
+            "DELETE FROM invoices WHERE appointment_id = ? AND amount_paid = 0",
+            [req.params.id]
+        );
+        await connection.commit();
+        res.json({ success: true, message: "Appointment cancelled" });
+    } catch (error) {
+        await connection.rollback();
+        throw error;
+    } finally {
+        connection.release();
+    }
+});
+
+const reviewPatientAppointment = asyncHandler(async (req, res) => {
+    const { decision, rejection_note } = req.body;
+    if (!["approve", "reject"].includes(decision)) {
+        return res.status(400).json({ message: "Choose approve or reject" });
+    }
+
+    const connection = await db.getConnection();
+    try {
+        await connection.beginTransaction();
+        const [appointments] = await connection.query(
+            `SELECT a.appointment_id, a.status, a.doctor_id, a.appointment_date,
+                    a.appointment_time, d.consultation_fee
+             FROM appointments a
+             JOIN doctors d ON d.doctor_id = a.doctor_id
+             JOIN patients p ON p.patient_id = a.patient_id
+             WHERE a.appointment_id = ? AND d.hospital_id = ? AND p.hospital_id = ?
+             FOR UPDATE`,
+            [req.params.id, req.user.hospitalId, req.user.hospitalId]
+        );
+        if (!appointments.length) {
+            await connection.rollback();
+            return res.status(404).json({ message: "Appointment not found" });
+        }
+        const appointment = appointments[0];
+        if (appointment.status !== "Pending Approval") {
+            await connection.rollback();
+            return res.status(409).json({ message: "This appointment request has already been reviewed" });
+        }
+
+        if (decision === "reject") {
+            if (!rejection_note?.trim()) {
+                await connection.rollback();
+                return res.status(400).json({ message: "A rejection note is required" });
+            }
+            await connection.query(
+                "UPDATE appointments SET status = 'Rejected', rejection_note = ? WHERE appointment_id = ?",
+                [rejection_note.trim(), appointment.appointment_id]
+            );
+            await connection.query(
+                "DELETE FROM invoices WHERE appointment_id = ? AND amount_paid = 0",
+                [appointment.appointment_id]
+            );
+            await connection.commit();
+            return res.json({ success: true, message: "Appointment request rejected" });
+        }
+
+        await connection.query(
+            "SELECT doctor_id FROM doctors WHERE doctor_id = ? FOR UPDATE",
+            [appointment.doctor_id]
+        );
+        const [schedule] = await connection.query(
+            `SELECT availability_id, slot_minutes FROM doctor_availability
+             WHERE doctor_id = ? AND day_of_week = DAYOFWEEK(?) - 1 AND is_available = TRUE
+               AND start_time <= ? AND ADDTIME(?, SEC_TO_TIME(slot_minutes * 60)) <= end_time
+               AND MOD(TIME_TO_SEC(TIMEDIFF(?, start_time)), slot_minutes * 60) = 0
+             LIMIT 1`,
+            [
+                appointment.doctor_id,
+                appointment.appointment_date,
+                appointment.appointment_time,
+                appointment.appointment_time,
+                appointment.appointment_time
+            ]
+        );
+        if (!schedule.length) {
+            await connection.rollback();
+            return res.status(409).json({ message: "The requested time is no longer in the doctor's schedule" });
+        }
+        const [blocked] = await connection.query(
+            `SELECT block_id FROM doctor_blocked_slots
+             WHERE doctor_id = ? AND blocked_date = ?
+               AND start_time < ADDTIME(?, SEC_TO_TIME(? * 60)) AND end_time > ?
+             LIMIT 1`,
+            [
+                appointment.doctor_id,
+                appointment.appointment_date,
+                appointment.appointment_time,
+                schedule[0].slot_minutes,
+                appointment.appointment_time
+            ]
+        );
+        if (blocked.length) {
+            await connection.rollback();
+            return res.status(409).json({ message: "The requested time is blocked; reject this request" });
+        }
+        const [conflicts] = await connection.query(
+            `SELECT appointment_id FROM appointments
+             WHERE doctor_id = ? AND appointment_date = ? AND appointment_time = ?
+               AND status IN ('Awaiting Payment', 'Scheduled')
+               AND appointment_id <> ? LIMIT 1`,
+            [
+                appointment.doctor_id,
+                appointment.appointment_date,
+                appointment.appointment_time,
+                appointment.appointment_id
+            ]
+        );
+        if (conflicts.length) {
+            await connection.rollback();
+            return res.status(409).json({ message: "That time was booked by another patient; reject this request" });
+        }
+
+        const nextStatus = Number(appointment.consultation_fee) > 0
+            ? "Awaiting Payment"
+            : "Scheduled";
+        await connection.query(
+            "UPDATE appointments SET status = ? WHERE appointment_id = ?",
+            [nextStatus, appointment.appointment_id]
+        );
+        await connection.commit();
+        res.json({
+            success: true,
+            message: nextStatus === "Awaiting Payment"
+                ? "Request approved; the patient can now pay"
+                : "Request approved and scheduled; no payment is due"
+        });
+    } catch (error) {
+        await connection.rollback();
+        throw error;
+    } finally {
+        connection.release();
+    }
+});
+
+const payPatientAppointment = asyncHandler(async (req, res) => {
+    const { payment_method } = req.body;
+    if (!paymentMethods.includes(payment_method)) {
+        return res.status(400).json({ message: "Select a valid payment method" });
+    }
+
+    const connection = await db.getConnection();
+    try {
+        await connection.beginTransaction();
+        const [rows] = await connection.query(
+            `SELECT a.appointment_id, a.status, a.doctor_id, a.appointment_date,
+                    a.appointment_time, i.invoice_id, i.total_amount, i.amount_paid
+             FROM appointments a
+             JOIN invoices i ON i.appointment_id = a.appointment_id
+             WHERE a.appointment_id = ? AND a.patient_id = ? FOR UPDATE`,
+            [req.params.id, req.user.patientId]
+        );
+        if (!rows.length) {
+            await connection.rollback();
+            return res.status(404).json({ message: "Appointment not found" });
+        }
+        const appointment = rows[0];
+        if (appointment.status !== "Awaiting Payment") {
+            await connection.rollback();
+            return res.status(409).json({ message: "Payment is available only after admin approval" });
+        }
+
+        const balance = Number(appointment.total_amount) - Number(appointment.amount_paid);
+        if (balance <= 0) {
+            await connection.rollback();
+            return res.status(409).json({ message: "This appointment has no outstanding balance" });
+        }
+
+        await connection.query(
+            "SELECT doctor_id FROM doctors WHERE doctor_id = ? FOR UPDATE",
+            [appointment.doctor_id]
+        );
+        const [schedule] = await connection.query(
+            `SELECT availability_id, slot_minutes FROM doctor_availability
+             WHERE doctor_id = ? AND day_of_week = DAYOFWEEK(?) - 1 AND is_available = TRUE
+               AND start_time <= ? AND ADDTIME(?, SEC_TO_TIME(slot_minutes * 60)) <= end_time
+               AND MOD(TIME_TO_SEC(TIMEDIFF(?, start_time)), slot_minutes * 60) = 0
+             LIMIT 1`,
+            [
+                appointment.doctor_id,
+                appointment.appointment_date,
+                appointment.appointment_time,
+                appointment.appointment_time,
+                appointment.appointment_time
+            ]
+        );
+        if (!schedule.length) {
+            await connection.rollback();
+            return res.status(409).json({ message: "The appointment time is no longer available; contact the clinic" });
+        }
+        const [blocked] = await connection.query(
+            `SELECT block_id FROM doctor_blocked_slots
+             WHERE doctor_id = ? AND blocked_date = ?
+               AND start_time < ADDTIME(?, SEC_TO_TIME(? * 60)) AND end_time > ?
+             LIMIT 1`,
+            [
+                appointment.doctor_id,
+                appointment.appointment_date,
+                appointment.appointment_time,
+                schedule[0].slot_minutes,
+                appointment.appointment_time
+            ]
+        );
+        if (blocked.length) {
+            await connection.rollback();
+            return res.status(409).json({ message: "The appointment time is now blocked; contact the clinic" });
+        }
+        const [conflicts] = await connection.query(
+            `SELECT appointment_id FROM appointments
+             WHERE doctor_id = ? AND appointment_date = ? AND appointment_time = ?
+               AND status IN ('Awaiting Payment', 'Scheduled') AND appointment_id <> ? LIMIT 1`,
+            [
+                appointment.doctor_id,
+                appointment.appointment_date,
+                appointment.appointment_time,
+                appointment.appointment_id
+            ]
+        );
+        if (conflicts.length) {
+            await connection.rollback();
+            return res.status(409).json({ message: "The requested time is no longer available; contact the clinic" });
+        }
+
+        await connection.query(
+            `INSERT INTO payment_transactions (invoice_id, amount, payment_method)
+             VALUES (?, ?, ?)`,
+            [appointment.invoice_id, balance, payment_method]
+        );
+        await connection.query(
+            "UPDATE appointments SET status = 'Scheduled' WHERE appointment_id = ?",
+            [appointment.appointment_id]
+        );
+        await connection.commit();
+        res.status(201).json({
+            success: true,
+            message: "Payment recorded and appointment scheduled"
+        });
+    } catch (error) {
+        await connection.rollback();
+        throw error;
+    } finally {
+        connection.release();
+    }
 });
 
 const getPatientMedicalHistory = asyncHandler(async (req, res) => {
@@ -365,6 +663,8 @@ module.exports = {
     getPatientAppointments,
     getAvailableSlots,
     bookPatientAppointment,
+    reviewPatientAppointment,
+    payPatientAppointment,
     cancelPatientAppointment,
     getPatientMedicalHistory
 };

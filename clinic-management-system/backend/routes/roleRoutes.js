@@ -21,5 +21,10 @@ router.put("/patient/appointments/:id/cancel", ...patientOnly, roleController.ca
 router.get("/patient/medical-history", ...patientOnly, roleController.getPatientMedicalHistory);
 router.get("/patient/available-slots", ...patientOnly, roleController.getAvailableSlots);
 router.post("/patient/appointments", ...patientOnly, roleController.bookPatientAppointment);
+router.post("/patient/appointments/:id/pay", ...patientOnly, roleController.payPatientAppointment);
+
+const adminOnly = [authenticate, authorizeRoles("Admin")];
+const receptionistOnly = [authenticate, authorizeRoles("Receptionist")];
+router.put("/admin/appointments/:id/review", ...receptionistOnly, roleController.reviewPatientAppointment);
 
 module.exports = router;

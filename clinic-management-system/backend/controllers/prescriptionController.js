@@ -8,8 +8,12 @@ const validDate = (value) => (
 );
 
 const listPrescriptions = asyncHandler(async (req, res) => {
-    const conditions = [];
-    const values = [];
+    const conditions = ["pt.hospital_id = ?"];
+    const values = [req.user.hospitalId];
+    if (req.user.role === "Doctor") {
+        conditions.push("d.doctor_id = ?");
+        values.push(req.user.doctorId);
+    }
     if (req.query.patientId) {
         conditions.push("p.patient_id = ?");
         values.push(req.query.patientId);
@@ -39,6 +43,12 @@ const listPrescriptions = asyncHandler(async (req, res) => {
 });
 
 const getTreatmentPrescription = asyncHandler(async (req, res) => {
+    const conditions = ["t.treatment_id = ?", "pt.hospital_id = ?"];
+    const values = [req.params.treatmentId, req.user.hospitalId];
+    if (req.user.role === "Doctor") {
+        conditions.push("d.doctor_id = ?");
+        values.push(req.user.doctorId);
+    }
     const [prescriptions] = await db.query(
         `SELECT pr.prescription_id, pr.medicine, pr.dosage, pr.frequency,
                 pr.duration, pr.instructions, pr.created_at,
@@ -50,9 +60,9 @@ const getTreatmentPrescription = asyncHandler(async (req, res) => {
          JOIN appointments a ON a.appointment_id = t.appointment_id
          JOIN patients pt ON pt.patient_id = a.patient_id
          JOIN doctors d ON d.doctor_id = a.doctor_id
-         WHERE t.treatment_id = ?
+         WHERE ${conditions.join(" AND ")}
          ORDER BY pr.prescription_id`,
-        [req.params.treatmentId]
+        values
     );
     if (!prescriptions.length) return res.status(404).json({ message: "Prescription not found" });
     res.json({ success: true, data: prescriptions });
@@ -92,8 +102,13 @@ const createPrescription = asyncHandler(async (req, res) => {
     try {
         await connection.beginTransaction();
         const [appointments] = await connection.query(
-            "SELECT status FROM appointments WHERE appointment_id = ? FOR UPDATE",
-            [appointment_id]
+            `SELECT a.status FROM appointments a
+             JOIN patients p ON p.patient_id = a.patient_id
+             JOIN doctors d ON d.doctor_id = a.doctor_id
+             WHERE a.appointment_id = ? AND p.hospital_id = ?
+               AND d.hospital_id = ? AND d.user_id = ?
+             FOR UPDATE`,
+            [appointment_id, req.user.hospitalId, req.user.hospitalId, req.user.id]
         );
         if (!appointments.length) {
             await connection.rollback();

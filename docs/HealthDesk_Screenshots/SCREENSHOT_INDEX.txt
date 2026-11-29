@@ -1,0 +1,25 @@
+HealthDesk Clinic Management – Screenshot Index
+Files are renamed by the screen/function shown. Original screenshot order is preserved.
+
+01_super_admin_hospital_setup.png
+02_account_settings.png
+03_admin_dashboard.png
+04_patient_records.png
+05_doctor_management.png
+06_receptionist_management.png
+07_reception_desk_appointment_requests.png
+08_bed_management.png
+09_appointment_management.png
+10_patient_medical_history_list.png
+11_prescription_management.png
+12_billing_and_payments.png
+13_reports_dashboard.png
+14_patient_medical_history_detail.png
+15_patient_registration.png
+16_patient_book_appointment.png
+17_patient_my_appointments.png
+18_doctor_dashboard.png
+19_patient_appointment_status.png
+20_database_sql_execution.png
+21_database_schema_code.png
+22_mysql_workbench_database_view.png

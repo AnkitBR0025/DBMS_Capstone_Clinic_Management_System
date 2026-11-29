@@ -10,6 +10,14 @@ function DoctorDashboard() {
     const [blockedSlots, setBlockedSlots] = useState([]);
     const [blockForm, setBlockForm] = useState({ blocked_date: "", start_time: "", end_time: "", reason: "" });
     const [newSchedule, setNewSchedule] = useState({ day_of_week: "1", start_time: "09:00", end_time: "17:00", slot_minutes: 30 });
+    const [treatmentAppointment, setTreatmentAppointment] = useState(null);
+    const [treatmentForm, setTreatmentForm] = useState({
+        diagnosis: "",
+        treatment_details: "",
+        doctor_notes: "",
+        follow_up_date: ""
+    });
+    const [savingTreatment, setSavingTreatment] = useState(false);
     const [message, setMessage] = useState("");
 
     const loadDashboard = async () => {
@@ -46,20 +54,36 @@ function DoctorDashboard() {
         }
     };
 
-    const saveTreatment = async (appointmentId) => {
-        const diagnosis = window.prompt("Diagnosis:");
-        if (diagnosis === null) return;
-        const treatmentDetails = window.prompt("Treatment details:", "") || "";
-        const doctorNotes = window.prompt("Doctor notes:", "") || "";
+    const openTreatmentForm = (appointment) => {
+        setTreatmentAppointment(appointment);
+        setTreatmentForm({
+            diagnosis: appointment.diagnosis || "",
+            treatment_details: appointment.treatment_details || "",
+            doctor_notes: appointment.doctor_notes || "",
+            follow_up_date: appointment.follow_up_date ? String(appointment.follow_up_date).slice(0, 10) : ""
+        });
+        setMessage("");
+    };
+
+    const saveTreatment = async (event) => {
+        event.preventDefault();
+        if (!treatmentAppointment) return;
+
+        setSavingTreatment(true);
         try {
-            await api.put(`/doctor/appointments/${appointmentId}/treatment`, {
-                diagnosis,
-                treatment_details: treatmentDetails,
-                doctor_notes: doctorNotes
+            await api.put(`/doctor/appointments/${treatmentAppointment.appointment_id}/treatment`, {
+                diagnosis: treatmentForm.diagnosis.trim(),
+                treatment_details: treatmentForm.treatment_details.trim(),
+                doctor_notes: treatmentForm.doctor_notes.trim(),
+                follow_up_date: treatmentForm.follow_up_date || null
             });
+            setTreatmentAppointment(null);
+            await loadDashboard();
             setMessage("Diagnosis and treatment details saved.");
         } catch (error) {
             setMessage(error.response?.data?.message || "Unable to save treatment.");
+        } finally {
+            setSavingTreatment(false);
         }
     };
 
@@ -183,15 +207,92 @@ function DoctorDashboard() {
                                 <td>{String(appointment.appointment_time).slice(0, 5)}</td>
                                 <td><span className={`status ${appointment.status.toLowerCase()}`}>{appointment.status}</span></td>
                                 <td className="actions">
-                                    <button onClick={() => updateStatus(appointment.appointment_id, "Completed")}>Complete</button>
-                                    <button className="danger-button" onClick={() => updateStatus(appointment.appointment_id, "Cancelled")}>Cancel</button>
-                                    <button onClick={() => saveTreatment(appointment.appointment_id)}>Treatment</button>
+                                    {["Scheduled", "Completed", "Cancelled"].includes(appointment.status) ? (
+                                        <>
+                                            <button onClick={() => updateStatus(appointment.appointment_id, "Completed")}>Complete</button>
+                                            <button className="danger-button" onClick={() => updateStatus(appointment.appointment_id, "Cancelled")}>Cancel</button>
+                                            <button onClick={() => openTreatmentForm(appointment)}>Treatment</button>
+                                        </>
+                                    ) : appointment.status === "Pending Approval" ? (
+                                        <span>Waiting for clinic approval</span>
+                                    ) : appointment.status === "Awaiting Payment" ? (
+                                        <span>Waiting for patient payment</span>
+                                    ) : (
+                                        <span>No actions available</span>
+                                    )}
                                 </td>
                             </tr>
-                        ))}</tbody>
+                        ))}
+                            {data.appointments.length === 0 && (
+                                <tr><td colSpan="5">No appointments to display.</td></tr>
+                            )}
+                        </tbody>
                     </table>
                 </div>
             </section>
+            {treatmentAppointment && (
+                <div className="modal-backdrop">
+                    <section className="treatment-modal" role="dialog" aria-modal="true" aria-labelledby="treatment-form-title">
+                        <div className="treatment-modal-header">
+                            <div>
+                                <h2 id="treatment-form-title">Record treatment</h2>
+                                <p>{treatmentAppointment.patient_name} · {String(treatmentAppointment.appointment_date).slice(0, 10)}</p>
+                            </div>
+                            <button type="button" className="secondary-button" onClick={() => setTreatmentAppointment(null)}>
+                                Close
+                            </button>
+                        </div>
+                        {message && <p className="message" role="alert">{message}</p>}
+                        <form onSubmit={saveTreatment} className="treatment-form">
+                            <label className="field-label" htmlFor="treatment-diagnosis">
+                                Diagnosis
+                                <input
+                                    id="treatment-diagnosis"
+                                    value={treatmentForm.diagnosis}
+                                    onChange={(event) => setTreatmentForm({ ...treatmentForm, diagnosis: event.target.value })}
+                                    required
+                                />
+                            </label>
+                            <label className="field-label" htmlFor="treatment-details">
+                                Treatment details
+                                <textarea
+                                    id="treatment-details"
+                                    rows="4"
+                                    value={treatmentForm.treatment_details}
+                                    onChange={(event) => setTreatmentForm({ ...treatmentForm, treatment_details: event.target.value })}
+                                    required
+                                />
+                            </label>
+                            <label className="field-label" htmlFor="doctor-notes">
+                                Doctor notes
+                                <textarea
+                                    id="doctor-notes"
+                                    rows="3"
+                                    value={treatmentForm.doctor_notes}
+                                    onChange={(event) => setTreatmentForm({ ...treatmentForm, doctor_notes: event.target.value })}
+                                />
+                            </label>
+                            <label className="field-label" htmlFor="follow-up-date">
+                                Follow-up date
+                                <input
+                                    id="follow-up-date"
+                                    type="date"
+                                    value={treatmentForm.follow_up_date}
+                                    onChange={(event) => setTreatmentForm({ ...treatmentForm, follow_up_date: event.target.value })}
+                                />
+                            </label>
+                            <div className="treatment-form-actions">
+                                <button type="button" className="secondary-button" onClick={() => setTreatmentAppointment(null)} disabled={savingTreatment}>
+                                    Cancel
+                                </button>
+                                <button type="submit" disabled={savingTreatment}>
+                                    {savingTreatment ? "Saving..." : "Save treatment"}
+                                </button>
+                            </div>
+                        </form>
+                    </section>
+                </div>
+            )}
         </div>
     );
 }

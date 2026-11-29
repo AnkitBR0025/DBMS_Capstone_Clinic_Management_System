@@ -1,10 +1,13 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import api from "../services/api";
 import { downloadPdf } from "../utils/downloads";
+import { useAuth } from "../context/AuthContext";
 
 const blankMedicine = { medicine: "", dosage: "", frequency: "", duration: "", instructions: "" };
 
 function Prescriptions() {
+    const { user } = useAuth();
+    const canCreatePrescription = user?.role === "Doctor";
     const [prescriptions, setPrescriptions] = useState([]);
     const [appointments, setAppointments] = useState([]);
     const [form, setForm] = useState({
@@ -19,25 +22,27 @@ function Prescriptions() {
     const [message, setMessage] = useState("");
     const [loading, setLoading] = useState(true);
 
-    const loadData = async () => {
+    const loadData = useCallback(async () => {
         setLoading(true);
         try {
-            const [prescriptionResponse, appointmentResponse] = await Promise.all([
-                api.get("/prescriptions", { params: { search } }),
-                api.get("/appointments", { params: { status: "Completed" } })
-            ]);
+            const requests = [api.get("/prescriptions", { params: { search } })];
+            if (canCreatePrescription) requests.push(api.get("/doctor/appointments"));
+            const responses = await Promise.all(requests);
+            const prescriptionResponse = responses[0];
             setPrescriptions(prescriptionResponse.data.data);
-            setAppointments(appointmentResponse.data.data);
+            setAppointments(canCreatePrescription
+                ? responses[1].data.data.filter((appointment) => appointment.status === "Completed")
+                : []);
         } catch (error) {
             setMessage(error.response?.data?.message || "Unable to load prescription information.");
         } finally {
             setLoading(false);
         }
-    };
+    }, [canCreatePrescription, search]);
 
     useEffect(() => {
         loadData();
-    }, [search]);
+    }, [loadData]);
 
     const updateMedicine = (index, field, value) => {
         setForm((current) => ({
@@ -98,9 +103,10 @@ function Prescriptions() {
             </div>
             {message && <p className="message" role="status">{message}</p>}
 
-            <section className="content-card">
-                <h2>New clinical record</h2>
-                <form onSubmit={submit} className="form-grid">
+            {canCreatePrescription ? (
+                <section className="content-card">
+                    <h2>New clinical record</h2>
+                    <form onSubmit={submit} className="form-grid">
                     <select value={form.appointment_id} required
                         onChange={(e) => setForm({ ...form, appointment_id: e.target.value })}>
                         <option value="">Select completed appointment</option>
@@ -149,9 +155,12 @@ function Prescriptions() {
                                 medicines: [...current.medicines, { ...blankMedicine }]
                             }))}>Add medicine</button>
                     </div>
-                    <div className="form-actions"><button type="submit">Save medical record</button></div>
-                </form>
-            </section>
+                        <div className="form-actions"><button type="submit">Save medical record</button></div>
+                    </form>
+                </section>
+            ) : (
+                <p className="account-security-note">Receptionists can view and download records; only doctors can create prescriptions.</p>
+            )}
 
             <section className="content-card">
                 <div className="section-heading">

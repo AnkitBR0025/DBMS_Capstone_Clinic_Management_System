@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { useLocation } from "react-router-dom";
 import api from "../services/api";
 import StatCard from "../components/StatCard";
+import paymentMethods from "../utils/paymentMethods";
+import { downloadPatientMedicalReport, openPatientReportPrintWindow, printPatientMedicalReport } from "../utils/downloads";
 
 function PatientDashboard() {
     const location = useLocation();
@@ -14,6 +16,8 @@ function PatientDashboard() {
     const [date, setDate] = useState("");
     const [slots, setSlots] = useState([]);
     const [time, setTime] = useState("");
+    const [reason, setReason] = useState("");
+    const [paymentMethod, setPaymentMethod] = useState("UPI");
     const [message, setMessage] = useState("");
 
     const loadBase = async () => {
@@ -73,13 +77,41 @@ function PatientDashboard() {
             await api.post("/patient/appointments", {
                 doctor_id: doctorId,
                 appointment_date: date,
-                appointment_time: time
+                appointment_time: time,
+                reason_for_visit: reason
             });
-            setMessage("Appointment booked successfully.");
+            setMessage("Appointment request sent. You can pay after the clinic approves it.");
             setTime("");
+            setReason("");
             await loadBase();
         } catch (error) {
             setMessage(error.response?.data?.message || "Unable to book appointment.");
+        }
+    };
+
+    const payForAppointment = async (appointmentId) => {
+        try {
+            const response = await api.post(`/patient/appointments/${appointmentId}/pay`, {
+                payment_method: paymentMethod
+            });
+            setMessage(response.data.message);
+            await loadBase();
+        } catch (error) {
+            setMessage(error.response?.data?.message || "Unable to record payment.");
+        }
+    };
+
+    const downloadReport = () => {
+        if (history) downloadPatientMedicalReport(history);
+    };
+
+    const printReport = () => {
+        if (!history) return;
+        try {
+            const printWindow = openPatientReportPrintWindow();
+            printPatientMedicalReport(history, printWindow);
+        } catch (error) {
+            setMessage(error.message || "Unable to print report.");
         }
     };
 
@@ -92,6 +124,12 @@ function PatientDashboard() {
                 {message && <p className="message">{message}</p>}
                 {history && (
                     <>
+                        <section className="content-card">
+                            <div className="form-actions">
+                                <button onClick={downloadReport}>Download PDF Report</button>
+                                <button className="secondary-button" onClick={printReport}>Print Report</button>
+                            </div>
+                        </section>
                         <section className="content-card"><h2>Medical records</h2>
                             {history.medicalRecords.length ? history.medicalRecords.map((record) => (
                                 <div key={record.treatment_id} className="selection-summary">
@@ -118,13 +156,18 @@ function PatientDashboard() {
     }
 
     if (location.pathname === "/patient/book") {
-        const specializations = [...new Set(doctors.map((doctor) => doctor.specialization))];
-        const filteredDoctors = specialization ? doctors.filter((doctor) => doctor.specialization === specialization) : doctors;
+        const specializations = [...new Set(doctors.map((doctor) => doctor.specialization?.trim()).filter(Boolean))];
+        const filteredDoctors = specialization
+            ? doctors.filter((doctor) => doctor.specialization?.trim() === specialization)
+            : doctors;
         return (
             <div>
                 <div className="page-heading"><div><h1>Book an Appointment</h1><p>Select a doctor and available time</p></div></div>
                 {message && <p className="message">{message}</p>}
                 <section className="content-card">
+                    {specializations.length === 0 && (
+                        <p className="account-security-note" role="status">No active doctor specializations are currently available at this hospital.</p>
+                    )}
                     <form onSubmit={bookAppointment} className="form-grid">
                         <select value={specialization} onChange={(e) => { setSpecialization(e.target.value); setDoctorId(""); }} required>
                             <option value="">Select specialization</option>
@@ -141,7 +184,10 @@ function PatientDashboard() {
                             <option value="">Select available time</option>
                             {slots.map((slot) => <option key={slot} value={slot}>{slot}</option>)}
                         </select>
-                        <div className="form-actions"><button type="submit" disabled={!time}>Confirm appointment</button></div>
+                        <input placeholder="Reason for visit (optional)" value={reason}
+                            onChange={(e) => setReason(e.target.value)} />
+                        <p className="selection-summary">The clinic must approve your request before payment is available. Payments are recorded in this demo app; no payment gateway is connected.</p>
+                        <div className="form-actions"><button type="submit" disabled={!time}>Send appointment request</button></div>
                     </form>
                 </section>
             </div>
@@ -155,14 +201,33 @@ function PatientDashboard() {
                 {message && <p className="message">{message}</p>}
                 <section className="content-card">
                     <div className="table-wrapper">
-                        <table><thead><tr><th>Doctor</th><th>Date</th><th>Time</th><th>Status</th><th>Action</th></tr></thead>
+                        <table><thead><tr><th>Doctor</th><th>Date</th><th>Time</th><th>Status</th><th>Rejection Note</th><th>Payment</th><th>Action</th></tr></thead>
                             <tbody>{appointments.map((appointment) => (
                                 <tr key={appointment.appointment_id}>
                                     <td>{appointment.doctor_name}<br /><small>{appointment.specialization}</small></td>
                                     <td>{String(appointment.appointment_date).slice(0, 10)}</td>
                                     <td>{String(appointment.appointment_time).slice(0, 5)}</td>
                                     <td><span className={`status ${appointment.status.toLowerCase()}`}>{appointment.status}</span></td>
-                                    <td>{appointment.status === "Scheduled" && <button className="danger-button" onClick={() => cancelAppointment(appointment.appointment_id)}>Cancel</button>}</td>
+                                    <td>{appointment.rejection_note || "-"}</td>
+                                    <td>{appointment.invoice_id
+                                        ? `${appointment.payment_status} · ₹${Number(appointment.total_amount).toFixed(2)}`
+                                        : "-"}</td>
+                                    <td>
+                                        {appointment.status === "Awaiting Payment" && (
+                                            <div className="form-actions">
+                                                <select aria-label="Payment method" value={paymentMethod}
+                                                    onChange={(e) => setPaymentMethod(e.target.value)}>
+                                                    {paymentMethods.map((method) => <option key={method}>{method}</option>)}
+                                                </select>
+                                                <button onClick={() => payForAppointment(appointment.appointment_id)}>
+                                                    Pay ₹{(Number(appointment.total_amount) - Number(appointment.amount_paid)).toFixed(2)}
+                                                </button>
+                                            </div>
+                                        )}
+                                        {["Scheduled", "Pending Approval", "Awaiting Payment"].includes(appointment.status) && (
+                                            <button className="danger-button" onClick={() => cancelAppointment(appointment.appointment_id)}>Cancel</button>
+                                        )}
+                                    </td>
                                 </tr>
                             ))}</tbody>
                         </table>

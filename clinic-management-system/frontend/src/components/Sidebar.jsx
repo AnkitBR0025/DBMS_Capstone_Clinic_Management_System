@@ -3,18 +3,23 @@ import { useAuth } from "../context/AuthContext";
 import healthDeskLogo from "../assets/healthdesk-logo.jpg";
 
 function Sidebar() {
-    const { logout, user } = useAuth();
+    const { user, profileImage } = useAuth();
     const roleLinks = {
+        SuperAdmin: [
+            { name: "Hospital Control", path: "/super-admin" }
+        ],
         Admin: [
-            { name: "Dashboard", path: "/admin" },
-            { name: "Patients", path: "/patients" },
             { name: "Doctors", path: "/doctors" },
+            { name: "Receptionists", path: "/settings" },
+            { name: "Patients", path: "/patients" }
+        ],
+        Receptionist: [
+            { name: "Reception Desk", path: "/reception" },
             { name: "Appointments", path: "/appointments" },
             { name: "Medical History", path: "/medical-history" },
             { name: "Prescriptions", path: "/prescriptions" },
             { name: "Billing and Payments", path: "/billing" },
-            { name: "Reports", path: "/reports" },
-            { name: "Settings", path: "/settings" }
+            { name: "Reports", path: "/reports" }
         ],
         Doctor: [
             { name: "Dashboard", path: "/doctor" },
@@ -54,8 +59,20 @@ function Sidebar() {
             </nav>
 
             <div className="sidebar-footer">
-                <span>{user?.email}</span>
-                <button className="logout-button" onClick={logout}>Logout</button>
+                <div className="sidebar-profile">
+                    {profileImage
+                        ? <img className="sidebar-avatar" src={profileImage} alt="Profile" />
+                        : <span className="sidebar-avatar sidebar-avatar-fallback">
+                            {(user?.name || user?.email || "U").charAt(0).toUpperCase()}
+                        </span>}
+                    <span className="sidebar-email">{user?.email}</span>
+                </div>
+                <NavLink
+                    to="/account-settings"
+                    className={({ isActive }) => isActive ? "account-nav-link active" : "account-nav-link"}
+                >
+                    Account Settings
+                </NavLink>
             </div>
         </aside>
     );

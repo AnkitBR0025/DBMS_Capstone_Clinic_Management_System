@@ -57,6 +57,7 @@ function Dashboard() {
                 <StatCard title="Total Patients" value={data.totalPatients} description="Registered patients" />
                 <StatCard title="Total Doctors" value={data.totalDoctors} description="Active doctors" />
                 <StatCard title="Today's Appointments" value={data.todayAppointments} description="Scheduled today" />
+                <StatCard title="Requests to Review" value={data.approvalRequests} description="Patient requests awaiting approval" />
                 <StatCard title="Completed Appointments" value={data.completedAppointments} description="All-time completed" />
                 <StatCard title="Cancelled Appointments" value={data.cancelledAppointments} description="All-time cancelled" />
                 <StatCard title="Pending Payments" value={`₹${Number(data.pendingPayments).toFixed(2)}`} description="Outstanding balance" />

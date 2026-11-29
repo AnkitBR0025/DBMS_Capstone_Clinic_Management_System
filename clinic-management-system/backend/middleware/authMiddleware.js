@@ -38,7 +38,7 @@ const authenticate = async (req, res, next) => {
         }
 
         const [users] = await db.query(
-            "SELECT user_id, email, role, is_active FROM users WHERE user_id = ? LIMIT 1",
+            "SELECT user_id, email, role, hospital_id, display_name, is_active FROM users WHERE user_id = ? LIMIT 1",
             [payload.sub]
         );
         const user = users[0];
@@ -69,6 +69,8 @@ const authenticate = async (req, res, next) => {
             id: user.user_id,
             email: user.email,
             role: user.role,
+            hospitalId: user.hospital_id || null,
+            name: user.display_name || null,
             doctorId: profile?.doctor_id || null,
             patientId: profile?.patient_id || null
         };

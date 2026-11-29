@@ -12,7 +12,10 @@ function Login() {
     const [submitting, setSubmitting] = useState(false);
 
     if (user) {
-        const destination = user.role === "Doctor" ? "/doctor" : user.role === "Patient" ? "/patient" : "/admin";
+        const destination = user.role === "SuperAdmin" ? "/super-admin"
+            : user.role === "Doctor" ? "/doctor"
+                : user.role === "Receptionist" ? "/reception"
+                    : user.role === "Patient" ? "/patient" : "/doctors";
         return <Navigate to={destination} replace />;
     }
 
@@ -22,11 +25,10 @@ function Login() {
         setSubmitting(true);
         try {
             const signedInUser = await login(email, password);
-            const destination = signedInUser.role === "Doctor"
-                ? "/doctor"
-                : signedInUser.role === "Patient"
-                    ? "/patient"
-                    : "/admin";
+            const destination = signedInUser.role === "SuperAdmin" ? "/super-admin"
+                : signedInUser.role === "Doctor" ? "/doctor"
+                    : signedInUser.role === "Receptionist" ? "/reception"
+                        : signedInUser.role === "Patient" ? "/patient" : "/doctors";
             navigate(destination, { replace: true });
         } catch (requestError) {
             setError(requestError.response?.data?.message || "Unable to sign in.");

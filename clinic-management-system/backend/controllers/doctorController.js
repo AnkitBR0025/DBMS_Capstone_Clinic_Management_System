@@ -4,12 +4,14 @@ const bcrypt = require("bcryptjs");
 
 const getDoctorAvailability = asyncHandler(async (req, res) => {
     const [availability] = await db.query(
-        `SELECT availability_id, doctor_id, day_of_week, start_time, end_time,
-                slot_minutes, is_available
-         FROM doctor_availability
-         WHERE doctor_id = ?
+        `SELECT availability.availability_id, availability.doctor_id, availability.day_of_week,
+                availability.start_time, availability.end_time, availability.slot_minutes,
+                availability.is_available
+         FROM doctor_availability availability
+         JOIN doctors d ON d.doctor_id = availability.doctor_id
+         WHERE availability.doctor_id = ? AND d.hospital_id = ?
          ORDER BY day_of_week, start_time`,
-        [req.params.id]
+        [req.params.id, req.user.hospitalId]
     );
     res.json({ success: true, data: availability });
 });
@@ -56,8 +58,8 @@ const setDoctorAvailability = asyncHandler(async (req, res) => {
     try {
         await connection.beginTransaction();
         const [doctors] = await connection.query(
-            "SELECT doctor_id FROM doctors WHERE doctor_id = ? FOR UPDATE",
-            [req.params.id]
+            "SELECT doctor_id FROM doctors WHERE doctor_id = ? AND hospital_id = ? FOR UPDATE",
+            [req.params.id, req.user.hospitalId]
         );
         if (!doctors.length) {
             await connection.rollback();
@@ -98,9 +100,10 @@ const getDoctors = asyncHandler(async (req, res) => {
     const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
     const [doctors] = await db.query(
         `SELECT * FROM doctors
-         WHERE (? = '' OR name LIKE ? OR specialization LIKE ? OR contact LIKE ?)
+         WHERE hospital_id = ?
+           AND (? = '' OR name LIKE ? OR specialization LIKE ? OR contact LIKE ?)
          ORDER BY doctor_id DESC`,
-        [search, `%${search}%`, `%${search}%`, `%${search}%`]
+        [req.user.hospitalId, search, `%${search}%`, `%${search}%`, `%${search}%`]
     );
 
     res.json({
@@ -113,8 +116,8 @@ const getDoctors = asyncHandler(async (req, res) => {
 // GET doctor by ID
 const getDoctorById = asyncHandler(async (req, res) => {
     const [doctors] = await db.query(
-        "SELECT * FROM doctors WHERE doctor_id = ?",
-        [req.params.id]
+        "SELECT * FROM doctors WHERE doctor_id = ? AND hospital_id = ?",
+        [req.params.id, req.user.hospitalId]
     );
 
     if (doctors.length === 0) {
@@ -165,16 +168,17 @@ const createDoctor = asyncHandler(async (req, res) => {
         const temporaryPassword = password || Math.random().toString(36).slice(-10) + "A1!";
         const passwordHash = await bcrypt.hash(temporaryPassword, 12);
         const [userResult] = await connection.query(
-            `INSERT INTO users (email, password_hash, role, is_active)
-             VALUES (?, ?, 'Doctor', ?)`,
-            [normalizedEmail, passwordHash, is_active !== false]
+            `INSERT INTO users (email, password_hash, role, hospital_id, is_active)
+             VALUES (?, ?, 'Doctor', ?, ?)`,
+            [normalizedEmail, passwordHash, req.user.hospitalId, is_active !== false]
         );
         const [doctorResult] = await connection.query(
             `INSERT INTO doctors
-             (user_id, name, specialization, contact, consultation_fee, email, address, is_active)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+             (user_id, hospital_id, name, specialization, contact, consultation_fee, email, address, is_active)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
                 userResult.insertId,
+                req.user.hospitalId,
                 name.trim(),
                 specialization.trim(),
                 contact || null,
@@ -229,8 +233,8 @@ const updateDoctor = asyncHandler(async (req, res) => {
     try {
         await connection.beginTransaction();
         const [rows] = await connection.query(
-            "SELECT user_id FROM doctors WHERE doctor_id = ? LIMIT 1 FOR UPDATE",
-            [req.params.id]
+            "SELECT user_id FROM doctors WHERE doctor_id = ? AND hospital_id = ? LIMIT 1 FOR UPDATE",
+            [req.params.id, req.user.hospitalId]
         );
         if (!rows.length) {
             await connection.rollback();
@@ -240,7 +244,7 @@ const updateDoctor = asyncHandler(async (req, res) => {
             `UPDATE doctors
              SET name = ?, specialization = ?, contact = ?, consultation_fee = ?,
                  email = ?, address = ?, is_active = ?
-             WHERE doctor_id = ?`,
+             WHERE doctor_id = ? AND hospital_id = ?`,
             [
                 name.trim(),
                 specialization.trim(),
@@ -249,7 +253,8 @@ const updateDoctor = asyncHandler(async (req, res) => {
                 email?.trim().toLowerCase() || null,
                 address || null,
                 is_active !== false,
-                req.params.id
+                req.params.id,
+                req.user.hospitalId
             ]
         );
         if (rows[0].user_id) {
@@ -285,14 +290,17 @@ const deleteDoctor = asyncHandler(async (req, res) => {
     try {
         await connection.beginTransaction();
         const [rows] = await connection.query(
-            "SELECT user_id FROM doctors WHERE doctor_id = ? LIMIT 1 FOR UPDATE",
-            [req.params.id]
+            "SELECT user_id FROM doctors WHERE doctor_id = ? AND hospital_id = ? LIMIT 1 FOR UPDATE",
+            [req.params.id, req.user.hospitalId]
         );
         if (!rows.length) {
             await connection.rollback();
             return res.status(404).json({ message: "Doctor not found" });
         }
-        await connection.query("UPDATE doctors SET is_active = FALSE WHERE doctor_id = ?", [req.params.id]);
+        await connection.query(
+            "UPDATE doctors SET is_active = FALSE WHERE doctor_id = ? AND hospital_id = ?",
+            [req.params.id, req.user.hospitalId]
+        );
         if (rows[0].user_id) {
             await connection.query("UPDATE users SET is_active = FALSE WHERE user_id = ?", [rows[0].user_id]);
         }

@@ -47,3 +47,20 @@ CROSS JOIN (
     SELECT 1 AS day_number UNION ALL SELECT 2 UNION ALL SELECT 3
     UNION ALL SELECT 4 UNION ALL SELECT 5
 ) AS working_days;
+
+INSERT INTO doctor_availability
+(doctor_id, day_of_week, start_time, end_time, slot_minutes, is_available)
+SELECT d.doctor_id, working_days.day_number, '09:00:00', '17:00:00', 30, TRUE
+FROM doctors AS d
+CROSS JOIN (
+    SELECT 1 AS day_number UNION ALL SELECT 2 UNION ALL SELECT 3
+    UNION ALL SELECT 4 UNION ALL SELECT 5
+) AS working_days
+WHERE d.name IN ('Dr. Batra', 'Batra')
+  AND NOT EXISTS (
+      SELECT 1
+      FROM doctor_availability AS existing
+      WHERE existing.doctor_id = d.doctor_id
+        AND existing.day_of_week = working_days.day_number
+        AND existing.is_available = TRUE
+  );

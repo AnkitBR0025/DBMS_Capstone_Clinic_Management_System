@@ -6,6 +6,7 @@ const getDashboard = asyncHandler(async (req, res) => {
         [[patientCount]],
         [[doctorCount]],
         [[todayCount]],
+        [[approvalRequests]],
         [[completedCount]],
         [[cancelledCount]],
         [[pendingPayments]],
@@ -19,6 +20,7 @@ const getDashboard = asyncHandler(async (req, res) => {
         db.query("SELECT COUNT(*) AS total FROM patients"),
         db.query("SELECT COUNT(*) AS total FROM doctors WHERE is_active = TRUE"),
         db.query("SELECT COUNT(*) AS total FROM appointments WHERE appointment_date = CURDATE()"),
+        db.query("SELECT COUNT(*) AS total FROM appointments WHERE status = 'Pending Approval'"),
         db.query("SELECT COUNT(*) AS total FROM appointments WHERE status = 'Completed'"),
         db.query("SELECT COUNT(*) AS total FROM appointments WHERE status = 'Cancelled'"),
         db.query(`SELECT COALESCE(SUM(total_amount - amount_paid), 0) AS total
@@ -55,6 +57,7 @@ const getDashboard = asyncHandler(async (req, res) => {
             totalPatients: patientCount.total,
             totalDoctors: doctorCount.total,
             todayAppointments: todayCount.total,
+            approvalRequests: approvalRequests.total,
             completedAppointments: completedCount.total,
             cancelledAppointments: cancelledCount.total,
             pendingPayments: pendingPayments.total,

@@ -9,8 +9,8 @@ const validDate = (value) => (
 );
 
 const listInvoices = asyncHandler(async (req, res) => {
-    const conditions = [];
-    const values = [];
+    const conditions = ["p.hospital_id = ?", "d.hospital_id = ?"];
+    const values = [req.user.hospitalId, req.user.hospitalId];
     if ((req.query.from && !validDate(req.query.from)) || (req.query.to && !validDate(req.query.to))) {
         return res.status(400).json({ message: "Enter valid invoice date filters" });
     }
@@ -71,8 +71,10 @@ const generateInvoice = asyncHandler(async (req, res) => {
             `SELECT a.appointment_id, d.consultation_fee
              FROM appointments a
              JOIN doctors d ON d.doctor_id = a.doctor_id
-             WHERE a.appointment_id = ? FOR UPDATE`,
-            [appointmentId]
+             JOIN patients p ON p.patient_id = a.patient_id
+             WHERE a.appointment_id = ? AND p.hospital_id = ? AND d.hospital_id = ?
+             FOR UPDATE`,
+            [appointmentId, req.user.hospitalId, req.user.hospitalId]
         );
         if (!appointments.length) {
             await connection.rollback();
@@ -133,9 +135,13 @@ const generateInvoice = asyncHandler(async (req, res) => {
 
 const listPayments = asyncHandler(async (req, res) => {
     const [invoice] = await db.query(
-        `SELECT invoice_id, appointment_id, total_amount, amount_paid, payment_status
-         FROM invoices WHERE invoice_id = ?`,
-        [req.params.invoiceId]
+        `SELECT i.invoice_id, i.appointment_id, i.total_amount, i.amount_paid, i.payment_status
+         FROM invoices i
+         JOIN appointments a ON a.appointment_id = i.appointment_id
+         JOIN patients p ON p.patient_id = a.patient_id
+         JOIN doctors d ON d.doctor_id = a.doctor_id
+         WHERE i.invoice_id = ? AND p.hospital_id = ? AND d.hospital_id = ?`,
+        [req.params.invoiceId, req.user.hospitalId, req.user.hospitalId]
     );
     if (!invoice.length) return res.status(404).json({ message: "Invoice not found" });
 
@@ -162,8 +168,14 @@ const recordPayment = asyncHandler(async (req, res) => {
     try {
         await connection.beginTransaction();
         const [invoices] = await connection.query(
-            "SELECT invoice_id, total_amount, amount_paid FROM invoices WHERE invoice_id = ? FOR UPDATE",
-            [req.params.invoiceId]
+            `SELECT i.invoice_id, i.total_amount, i.amount_paid
+             FROM invoices i
+             JOIN appointments a ON a.appointment_id = i.appointment_id
+             JOIN patients p ON p.patient_id = a.patient_id
+             JOIN doctors d ON d.doctor_id = a.doctor_id
+             WHERE i.invoice_id = ? AND p.hospital_id = ? AND d.hospital_id = ?
+             FOR UPDATE`,
+            [req.params.invoiceId, req.user.hospitalId, req.user.hospitalId]
         );
         if (!invoices.length) {
             await connection.rollback();

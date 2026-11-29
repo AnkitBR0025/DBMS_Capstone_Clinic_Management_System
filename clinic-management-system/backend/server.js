@@ -9,12 +9,12 @@ const db = require("./config/db");
 const patientRoutes = require("./routes/patientRoutes");
 const doctorRoutes = require("./routes/doctorRoutes");
 const appointmentRoutes = require("./routes/appointmentRoutes");
-const dashboardRoutes = require("./routes/dashboardRoutes");
 const authRoutes = require("./routes/authRoutes");
 const prescriptionRoutes = require("./routes/prescriptionRoutes");
 const billingRoutes = require("./routes/billingRoutes");
 const reportRoutes = require("./routes/reportRoutes");
 const roleRoutes = require("./routes/roleRoutes");
+const hospitalRoutes = require("./routes/hospitalRoutes");
 
 const notFound = require("./middleware/notFound");
 const errorMiddleware = require("./middleware/errorMiddleware");
@@ -51,14 +51,14 @@ app.get("/api/test-db", authenticate, authorizeRoles("Admin"), async (req, res, 
 });
 
 // API routes
-app.use("/api/patients", authenticate, authorizeRoles("Admin"), patientRoutes);
-app.use("/api/doctors", authenticate, authorizeRoles("Admin", "Patient"), doctorRoutes);
-app.use("/api/appointments", authenticate, authorizeRoles("Admin"), appointmentRoutes);
-app.use("/api/dashboard", authenticate, authorizeRoles("Admin"), dashboardRoutes);
-app.use("/api/prescriptions", authenticate, authorizeRoles("Admin", "Doctor"), prescriptionRoutes);
-app.use("/api/invoices", authenticate, authorizeRoles("Admin"), billingRoutes);
-app.use("/api/reports", authenticate, authorizeRoles("Admin"), reportRoutes);
+app.use("/api/patients", authenticate, authorizeRoles("Admin", "Receptionist"), patientRoutes);
+app.use("/api/doctors", authenticate, authorizeRoles("Admin", "Receptionist", "Patient"), doctorRoutes);
+app.use("/api/appointments", authenticate, authorizeRoles("Receptionist"), appointmentRoutes);
+app.use("/api/prescriptions", authenticate, authorizeRoles("Receptionist", "Doctor"), prescriptionRoutes);
+app.use("/api/invoices", authenticate, authorizeRoles("Receptionist"), billingRoutes);
+app.use("/api/reports", authenticate, authorizeRoles("Receptionist"), reportRoutes);
 app.use("/api", roleRoutes);
+app.use("/api", hospitalRoutes);
 
 // Error handling middleware (keep these at the end)
 app.use(notFound);

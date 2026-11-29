@@ -14,24 +14,11 @@ const initialForm = {
     appointment_time: "",
     payment_method: ""
 };
-const emptyPatient = {
-    name: "",
-    age: "",
-    gender: "",
-    contact: "",
-    email: "",
-    address: "",
-    blood_group: "",
-    emergency_contact: ""
-};
-
 function Appointments() {
     const [appointments, setAppointments] = useState([]);
     const [patients, setPatients] = useState([]);
     const [doctors, setDoctors] = useState([]);
     const [form, setForm] = useState(initialForm);
-    const [newPatient, setNewPatient] = useState(emptyPatient);
-    const [showNewPatient, setShowNewPatient] = useState(false);
     const [editingId, setEditingId] = useState(null);
     const [availableTimes, setAvailableTimes] = useState([]);
     const [filters, setFilters] = useState({
@@ -44,6 +31,7 @@ function Appointments() {
     const [message, setMessage] = useState("");
     const [loading, setLoading] = useState(true);
     const [recentlyBookedPatient, setRecentlyBookedPatient] = useState(null);
+    const [reviewingId, setReviewingId] = useState(null);
 
     const loadData = async () => {
         setLoading(true);
@@ -158,21 +146,6 @@ function Appointments() {
         }
     };
 
-    const createPatient = async (event) => {
-        event.preventDefault();
-        try {
-            const response = await api.post("/patients", newPatient);
-            const patientResponse = await api.get("/patients");
-            setPatients(patientResponse.data.data);
-            setForm((current) => ({ ...current, patient_id: String(response.data.patientId) }));
-            setNewPatient(emptyPatient);
-            setShowNewPatient(false);
-            setMessage("Patient added and selected for the appointment.");
-        } catch (error) {
-            setMessage(error.response?.data?.message || "Unable to add patient.");
-        }
-    };
-
     const updateStatus = async (appointment, status) => {
         try {
             await api.put(`/appointments/${appointment.appointment_id}`, {
@@ -186,6 +159,19 @@ function Appointments() {
             await loadData();
         } catch (error) {
             setMessage(error.response?.data?.message || "Unable to update appointment.");
+        }
+    };
+
+    const reviewAppointment = async (appointment, decision) => {
+        setReviewingId(appointment.appointment_id);
+        try {
+            const response = await api.put(`/admin/appointments/${appointment.appointment_id}/review`, { decision });
+            setMessage(response.data.message);
+            await loadData();
+        } catch (error) {
+            setMessage(error.response?.data?.message || "Unable to review appointment.");
+        } finally {
+            setReviewingId(null);
         }
     };
 
@@ -216,7 +202,7 @@ function Appointments() {
             <div className="page-heading">
                 <div>
                     <h1>Appointments</h1>
-                    <p>Book, search and manage patient appointments</p>
+                    <p>Review patient requests, book and manage appointments</p>
                 </div>
             </div>
             {message && <p className="message" role="status">{message}</p>}
@@ -248,10 +234,6 @@ function Appointments() {
                             </option>
                         ))}
                     </select>
-                    <button type="button" className="secondary-button"
-                        onClick={() => setShowNewPatient((current) => !current)}>
-                        {showNewPatient ? "Close new patient form" : "Add a new patient"}
-                    </button>
                     <select value={form.doctor_id} required
                         onChange={(e) => setForm({ ...form, doctor_id: e.target.value, appointment_time: "" })}>
                         <option value="">Select doctor</option>
@@ -316,29 +298,6 @@ function Appointments() {
                     </div>
                 </form>
 
-                {showNewPatient && (
-                    <form onSubmit={createPatient} className="form-grid nested-form">
-                        <h3>Add patient to database</h3>
-                        <input placeholder="Full name" value={newPatient.name} required
-                            onChange={(e) => setNewPatient({ ...newPatient, name: e.target.value })} />
-                        <input type="number" min="0" max="130" placeholder="Age" value={newPatient.age}
-                            onChange={(e) => setNewPatient({ ...newPatient, age: e.target.value })} />
-                        <select value={newPatient.gender}
-                            onChange={(e) => setNewPatient({ ...newPatient, gender: e.target.value })}>
-                            <option value="">Select gender</option>
-                            <option>Male</option><option>Female</option><option>Other</option>
-                        </select>
-                        <input placeholder="Contact number" value={newPatient.contact}
-                            onChange={(e) => setNewPatient({ ...newPatient, contact: e.target.value })} />
-                        <input type="email" placeholder="Email" value={newPatient.email}
-                            onChange={(e) => setNewPatient({ ...newPatient, email: e.target.value })} />
-                        <input placeholder="Address" value={newPatient.address}
-                            onChange={(e) => setNewPatient({ ...newPatient, address: e.target.value })} />
-                        <div className="form-actions">
-                            <button type="submit">Save and select patient</button>
-                        </div>
-                    </form>
-                )}
             </section>
 
             <section className="content-card">
@@ -363,7 +322,9 @@ function Appointments() {
                     <select aria-label="Filter by status" value={filters.status}
                         onChange={(e) => setFilters({ ...filters, status: e.target.value })}>
                         <option value="">All statuses</option>
+                        <option>Pending Approval</option><option>Awaiting Payment</option>
                         <option>Scheduled</option><option>Completed</option><option>Cancelled</option>
+                        <option>Rejected</option>
                     </select>
                     <input placeholder="Search patient, doctor or ID" value={filters.search}
                         onChange={(e) => setFilters({ ...filters, search: e.target.value })} />
@@ -385,14 +346,32 @@ function Appointments() {
                                     <td>{String(appointment.appointment_date).slice(0, 10)}</td>
                                     <td>{String(appointment.appointment_time).slice(0, 5)}</td>
                                     <td>
-                                        <select value={appointment.status}
-                                            onChange={(e) => updateStatus(appointment, e.target.value)}>
-                                            <option>Scheduled</option><option>Completed</option><option>Cancelled</option>
-                                        </select>
+                                        {["Scheduled", "Completed", "Cancelled"].includes(appointment.status)
+                                            ? <select value={appointment.status}
+                                                onChange={(e) => updateStatus(appointment, e.target.value)}>
+                                                <option>Scheduled</option><option>Completed</option><option>Cancelled</option>
+                                            </select>
+                                            : <span className={`status ${appointment.status.toLowerCase().replaceAll(" ", "-")}`}>
+                                                {appointment.status}
+                                            </span>}
                                     </td>
                                     <td>{appointment.payment_status || "Pending"}</td>
                                     <td className="actions">
-                                        <button onClick={() => startReschedule(appointment)}>Reschedule</button>
+                                        {appointment.status === "Pending Approval" && (
+                                            <>
+                                                <button disabled={reviewingId === appointment.appointment_id}
+                                                    onClick={() => reviewAppointment(appointment, "approve")}>
+                                                    Approve
+                                                </button>
+                                                <button className="danger-button" disabled={reviewingId === appointment.appointment_id}
+                                                    onClick={() => reviewAppointment(appointment, "reject")}>
+                                                    Reject
+                                                </button>
+                                            </>
+                                        )}
+                                        {["Scheduled", "Completed", "Cancelled"].includes(appointment.status) && (
+                                            <button onClick={() => startReschedule(appointment)}>Reschedule</button>
+                                        )}
                                         <button className="danger-button"
                                             onClick={() => deleteAppointment(appointment.appointment_id)}>
                                             Delete

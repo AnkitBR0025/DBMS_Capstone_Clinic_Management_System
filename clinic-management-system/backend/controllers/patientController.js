@@ -57,12 +57,12 @@ const patientValues = (patient) => [
 const getPatients = asyncHandler(async (req, res) => {
     const { search } = req.query;
 
-    let sql = "SELECT * FROM patients";
-    let values = [];
+    let sql = "SELECT * FROM patients WHERE hospital_id = ?";
+    let values = [req.user.hospitalId];
 
     if (search) {
         const numericId = /^\d+$/.test(search) ? Number(search) : null;
-        sql += " WHERE name LIKE ? OR contact LIKE ? OR patient_id = ?";
+        sql += " AND (name LIKE ? OR contact LIKE ? OR patient_id = ?)";
         values.push(`%${search}%`, `%${search}%`, numericId);
     }
 
@@ -80,8 +80,8 @@ const getPatients = asyncHandler(async (req, res) => {
 // GET patient by ID
 const getPatientById = asyncHandler(async (req, res) => {
     const [patients] = await db.query(
-        "SELECT * FROM patients WHERE patient_id = ?",
-        [req.params.id]
+        "SELECT * FROM patients WHERE patient_id = ? AND hospital_id = ?",
+        [req.params.id, req.user.hospitalId]
     );
 
     if (patients.length === 0) {
@@ -93,8 +93,8 @@ const getPatientById = asyncHandler(async (req, res) => {
 
 const getPatientMedicalHistory = asyncHandler(async (req, res) => {
     const [patients] = await db.query(
-        "SELECT * FROM patients WHERE patient_id = ?",
-        [req.params.id]
+        "SELECT * FROM patients WHERE patient_id = ? AND hospital_id = ?",
+        [req.params.id, req.user.hospitalId]
     );
     if (!patients.length) return res.status(404).json({ message: "Patient not found" });
 
@@ -194,8 +194,8 @@ const updatePatient = asyncHandler(async (req, res) => {
 // DELETE patient
 const deletePatient = asyncHandler(async (req, res) => {
     const [result] = await db.query(
-        "DELETE FROM patients WHERE patient_id = ?",
-        [req.params.id]
+        "DELETE FROM patients WHERE patient_id = ? AND hospital_id = ?",
+        [req.params.id, req.user.hospitalId]
     );
 
     if (result.affectedRows === 0) {
