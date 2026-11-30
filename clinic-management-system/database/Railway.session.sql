@@ -1,0 +1,1 @@
+SELECT bed_type, status, COUNT(*) AS total FROM beds GROUP BY bed_type, status;

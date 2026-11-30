@@ -1,0 +1,19 @@
+{
+    "sqltools.connections": [
+        {
+            "mysqlOptions": {
+                "authProtocol": "default",
+                "enableSsl": "Disabled"
+            },
+            "ssh": "Disabled",
+            "previewLimit": 50,
+            "server": "acela.proxy.rlwy.net",
+            "port": 36418,
+            "driver": "MySQL",
+            "name": "Railway",
+            "database": "clinic_management",
+            "username": "root",
+            "askForPassword": true
+        }
+    ]
+}
